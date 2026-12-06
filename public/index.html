@@ -356,21 +356,44 @@
                 </form>
             </div>
 
-            <!-- ตารางสถานะ -->
+           <!-- ตารางสถานะ -->
             <div class="soft-card rounded-3xl p-6 sm:p-8 border-t-4 border-pastelRed">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-100">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 pb-4 border-b border-slate-100">
                     <h3 class="text-lg font-bold text-slate-800">ตารางสรุปสถานะการกรอกข้อมูลและชำระเงิน</h3>
                     <div class="flex items-center gap-2">
                         <label class="text-xs text-slate-600 font-semibold">เลือกเดือน:</label>
-                        <select id="public-month-filter" onchange="renderPublicStatusTable()" class="px-3 py-1.5 rounded-xl soft-input text-xs font-semibold"><option value="">กำลังโหลด...</option></select>
+                        <select id="public-month-filter" onchange="renderPublicStatusTable()" class="px-3 py-1.5 rounded-xl soft-input text-xs font-semibold"><option value="ALL">ทั้งหมด</option></select>
                     </div>
                 </div>
-                <div class="overflow-x-auto rounded-2xl border border-slate-100">
-                    <table class="w-full min-w-[1120px] text-left text-xs sm:text-sm"><thead class="bg-blue-50/70 text-slate-700 font-bold"><tr><th class="p-3">สถานที่</th><th class="p-3">เดือน/ปี</th><th class="p-3 text-center">สถานะการกรอก</th><th class="p-3 text-center">สถานะชำระเงิน</th><th class="p-3 text-right">ไฟเดือนก่อน</th><th class="p-3 text-right">ไฟเดือนนี้</th><th class="p-3 text-right">ไฟ (หน่วย)</th><th class="p-3 text-right">น้ำเดือนก่อน</th><th class="p-3 text-right">น้ำเดือนนี้</th><th class="p-3 text-right">น้ำ (หน่วย)</th><th class="p-3 text-right">ยอดรวม (บาท)</th></tr></thead><tbody id="public-status-tbody" class="divide-y divide-slate-100 bg-white"></tbody></table>
+
+                <!-- แถบเลื่อนซ้าย-ขวาด้านบน -->
+                <div id="public-table-top-scroll" onscroll="syncPublicTableScroll('top')" class="overflow-x-auto mb-2 rounded-full bg-slate-100/80" style="height: 12px;">
+                    <div id="public-table-top-spacer" style="height: 1px;"></div>
+                </div>
+
+                <div id="public-table-bottom-scroll" onscroll="syncPublicTableScroll('bottom')" class="overflow-x-auto rounded-2xl border border-slate-100">
+                    <table id="public-status-table" class="w-full min-w-[1250px] text-left text-xs sm:text-sm">
+                        <thead class="bg-blue-50/70 text-slate-700 font-bold">
+                            <tr>
+                                <th class="p-3 whitespace-nowrap">สถานที่</th>
+                                <th class="p-3 whitespace-nowrap">เดือน/ปี</th>
+                                <th class="p-3 text-center whitespace-nowrap">สถานะการกรอก</th>
+                                <th class="p-3 text-center whitespace-nowrap">สถานะชำระเงิน</th>
+                                <th class="p-3 text-right whitespace-nowrap">ไฟเดือนก่อน</th>
+                                <th class="p-3 text-right whitespace-nowrap">ไฟเดือนนี้</th>
+                                <th class="p-3 text-right whitespace-nowrap text-orange-600">ไฟ (หน่วย)</th>
+                                <th class="p-3 text-right whitespace-nowrap text-amber-700 bg-amber-50/70">ค่าไฟ (บาท)</th>
+                                <th class="p-3 text-right whitespace-nowrap">น้ำเดือนก่อน</th>
+                                <th class="p-3 text-right whitespace-nowrap">น้ำเดือนนี้</th>
+                                <th class="p-3 text-right whitespace-nowrap text-cyan-600">น้ำ (หน่วย)</th>
+                                <th class="p-3 text-right whitespace-nowrap text-cyan-700 bg-cyan-50/70">ค่าน้ำ (บาท)</th>
+                                <th class="p-3 text-right whitespace-nowrap text-pink-600 bg-pink-50/70">ยอดรวม (บาท)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="public-status-tbody" class="divide-y divide-slate-100"></tbody>
+                    </table>
                 </div>
             </div>
-        </div>
-
         <!-- ================= ADMIN VIEW ================= -->
         <div id="admin-view" class="space-y-6 hidden animate-fade-in">
             <div class="soft-card rounded-2xl p-3 bg-white flex flex-col xl:flex-row items-center justify-between gap-3">
@@ -1226,44 +1249,82 @@
             }
         }
 
+        let isSyncingPublicScroll = false;
+        function syncPublicTableScroll(source) {
+            if (isSyncingPublicScroll) return;
+            isSyncingPublicScroll = true;
+            const topEl = document.getElementById('public-table-top-scroll');
+            const bottomEl = document.getElementById('public-table-bottom-scroll');
+            if (topEl && bottomEl) {
+                if (source === 'top') bottomEl.scrollLeft = topEl.scrollLeft;
+                else topEl.scrollLeft = bottomEl.scrollLeft;
+            }
+            requestAnimationFrame(() => { isSyncingPublicScroll = false; });
+        }
+
+        function updatePublicTopScrollWidth() {
+            const tableEl = document.getElementById('public-status-table');
+            const spacerEl = document.getElementById('public-table-top-spacer');
+            if (tableEl && spacerEl) {
+                spacerEl.style.width = tableEl.scrollWidth + 'px';
+            }
+        }
+
         function renderPublicStatusTable() {
             const filterEl = document.getElementById('public-month-filter');
             const filter = filterEl ? filterEl.value : 'ALL';
-            const tbody = document.getElementById('public-status-tbody'); 
+            const tbody = document.getElementById('public-status-tbody');
             if (!tbody) return;
             tbody.innerHTML = '';
 
-            const isStudent = document.getElementById('category-student').checked;
-            const isTeacher = document.getElementById('category-teacher').checked;
-            const isForeign = document.getElementById('category-foreign-teacher').checked;
+            const isStudent = document.getElementById('category-student')?.checked;
+            const isTeacher = document.getElementById('category-teacher')?.checked;
+            const isForeign = document.getElementById('category-foreign-teacher')?.checked;
             const selectedType = isStudent ? 'student' : (isTeacher ? 'teacher' : (isForeign ? 'foreign_teacher' : 'shop'));
 
             let filteredData = appData.filter(d => selectedType === 'shop' ? (d.type === 'shop' || d.type === 'Market') : d.type === selectedType);
             if (filter && filter !== 'ALL') filteredData = filteredData.filter(d => d.month === filter);
 
             if (filteredData.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="11" class="text-center text-slate-500 p-4 text-sm">ยังไม่มีข้อมูลการบันทึกในประเภทนี้</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="13" class="text-center text-slate-500 p-4 text-sm">ยังไม่มีข้อมูลการบันทึกในประเภทนี้</td></tr>';
+                updatePublicTopScrollWidth();
                 return;
             }
 
             const sortedData = sortRecordsLatestMonthFirst(filteredData, {});
-            sortedData.forEach(rec => {
-                const isStudentRoom = rec.type === 'student';
-                const totalAmt = ((Number(rec.calcElec) || 0) + (Number(rec.calcWater) || 0)).toLocaleString('th-TH', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-                tbody.innerHTML += `<tr class="hover:bg-slate-50 transition">
-                    <td class="p-3.5 font-bold whitespace-nowrap">${escapeHtml(rec.room)}</td>
-                    <td class="p-3.5 whitespace-nowrap">${escapeHtml(rec.month)}</td>
-                    <td class="p-3.5 text-center whitespace-nowrap"><span class="px-2 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs">กรอกแล้ว</span></td>
-                    <td class="p-3.5 text-center whitespace-nowrap">${getStatusUI(rec.status)}</td>
-                    <td class="p-3.5 text-right">${Number(rec.elecPrev || 0).toLocaleString('th-TH')}</td>
-                    <td class="p-3.5 text-right font-semibold">${Number(rec.elecCurr || 0).toLocaleString('th-TH')}</td>
-                    <td class="p-3.5 text-right font-semibold text-amber-700">${Number(rec.elecUnits || 0).toLocaleString('th-TH')}</td>
-                    <td class="p-3.5 text-right">${isStudentRoom ? '—' : escapeHtml(rec.waterPrev || '—')}</td>
-                    <td class="p-3.5 text-right font-semibold">${isStudentRoom ? '—' : escapeHtml(rec.waterCurr || '—')}</td>
-                    <td class="p-3.5 text-right font-semibold text-cyan-700">${isStudentRoom ? '—' : escapeHtml(rec.waterUnits || '0')}</td>
-                    <td class="p-3.5 text-right font-bold text-slate-800">${totalAmt}</td>
-                </tr>`;
-            });
+
+            tbody.innerHTML = sortedData.map(item => {
+                const isPaid = item.status && !item.status.includes('ค้างชำระ');
+                const statusBadge = isPaid
+                    ? `<span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-600 font-bold text-[11px] whitespace-nowrap">${escapeHtml(item.status)}</span>`
+                    : `<span class="px-2.5 py-1 rounded-full bg-rose-50 text-rose-500 font-bold text-[11px] whitespace-nowrap">${escapeHtml(item.status || 'ค้างชำระ / รอชำระ')}</span>`;
+
+                const calcElec = Number(item.calcElec) || 0;
+                const calcWater = Number(item.calcWater) || 0;
+                const total = Number(item.totalAmount) || (calcElec + calcWater);
+
+                return `
+                    <tr class="hover:bg-slate-50/80 transition">
+                        <td class="p-3 font-extrabold text-slate-800 whitespace-nowrap">${escapeHtml(item.room)}</td>
+                        <td class="p-3 text-slate-600 whitespace-nowrap">${escapeHtml(item.month)}</td>
+                        <td class="p-3 text-center whitespace-nowrap">
+                            <span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-600 font-bold text-[11px]">กรอกแล้ว</span>
+                        </td>
+                        <td class="p-3 text-center whitespace-nowrap">${statusBadge}</td>
+                        <td class="p-3 text-right text-slate-500 font-medium">${Number(item.elecPrev || 0).toLocaleString()}</td>
+                        <td class="p-3 text-right text-slate-800 font-bold">${Number(item.elecCurr || 0).toLocaleString()}</td>
+                        <td class="p-3 text-right text-orange-600 font-extrabold">${Number(item.elecUnits || 0).toLocaleString()}</td>
+                        <td class="p-3 text-right text-amber-700 font-bold bg-amber-50/40">${calcElec.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td class="p-3 text-right text-slate-500 font-medium">${escapeHtml(item.waterPrev || '—')}</td>
+                        <td class="p-3 text-right text-slate-800 font-bold">${escapeHtml(item.waterCurr || '—')}</td>
+                        <td class="p-3 text-right text-cyan-600 font-extrabold">${escapeHtml(item.waterUnits || '—')}</td>
+                        <td class="p-3 text-right text-cyan-700 font-bold bg-cyan-50/40">${calcWater.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                        <td class="p-3 text-right font-extrabold text-pink-600 bg-pink-50/40">${total.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    </tr>
+                `;
+            }).join('');
+
+            updatePublicTopScrollWidth();
         }
 
         function switchMode(m) {
