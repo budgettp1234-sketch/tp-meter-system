@@ -356,7 +356,7 @@
                 </form>
             </div>
 
-           <!-- ตารางสถานะ -->
+            <!-- ตารางสถานะ -->
             <div class="soft-card rounded-3xl p-6 sm:p-8 border-t-4 border-pastelRed">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 pb-4 border-b border-slate-100">
                     <h3 class="text-lg font-bold text-slate-800">ตารางสรุปสถานะการกรอกข้อมูลและชำระเงิน</h3>
@@ -394,6 +394,8 @@
                     </table>
                 </div>
             </div>
+        </div>
+
         <!-- ================= ADMIN VIEW ================= -->
         <div id="admin-view" class="space-y-6 hidden animate-fade-in">
             <div class="soft-card rounded-2xl p-3 bg-white flex flex-col xl:flex-row items-center justify-between gap-3">
@@ -682,6 +684,7 @@
         let selectedStudentGrade = 'ALL';
         let currentPreviewDocument = null;
         let schoolLogoBase64 = '';
+        let isSyncingPublicScroll = false;
         let appConfig = {
             studentRooms:[], teacherRooms:[], foreignTeacherRooms:[], shopRooms:[], locations:[], 
             instStudent: "ชี้แจงข้อปฏิบัติการชำระค่าไฟฟ้าประจำห้องเรียน\nข้อ 1: ให้นักเรียนกรอกหมายเลขมาตรไฟฟ้า ลงในแบบฟอร์มนี้ ภายในช่วงวันที่ 25 ถึง สิ้นเดือน ของทุกเดือน\nข้อ 2: ทุกวันสิ้นเดือนงานการเงินจะแจ้งยอดชำระค่าไฟฟ้าประจำเดือนนั้นๆให้ทราบ โดยแจกใบแจ้งยอดชำระให้แก่นักเรียน\nข้อ 3: ให้นักเรียนชำระเงิน(เงินสด)ที่ห้องการเงินตามยอดที่ระบุ ภายในสัปดาห์แรกของเดือนถัดไป (วันที่ 1-7) พร้อมกรอกข้อมูลการชำระด้วยตัวเองทุกครั้ง\nข้อ 4: นักเรียนสามารถรับใบเสร็จค่าไฟฟ้าของห้องเรียนได้ในเดือนถัดไป",
@@ -775,7 +778,7 @@
             } catch (e) {
                 showLoadingState(false);
                 console.error(e);
-                document.getElementById('public-status-tbody').innerHTML = `<tr><td colspan="11" class="text-center text-rose-600 p-4">เชื่อมต่อฐานข้อมูล Cloudflare D1 ไม่สำเร็จ: ${escapeHtml(e.message)}</td></tr>`;
+                document.getElementById('public-status-tbody').innerHTML = `<tr><td colspan="13" class="text-center text-rose-600 p-4">เชื่อมต่อฐานข้อมูล Cloudflare D1 ไม่สำเร็จ: ${escapeHtml(e.message)}</td></tr>`;
             }
         };
 
@@ -786,8 +789,28 @@
             'ออกใบเสร็จ': { text: 'ออกใบเสร็จ', color: 'bg-emerald-100 text-emerald-700' } 
         };
         function getStatusUI(s) { const c = statusMap[s] || statusMap['ค้างชำระ / รอชำระ']; return `<span class="px-2.5 py-1 rounded-full text-xs font-bold ${c.color}">${c.text}</span>`; }
-        function showLoadingState(loading) { const el=document.getElementById('public-status-tbody'); if(loading&&el) el.innerHTML='<tr><td colspan="11" class="text-center text-slate-500 p-4">กำลังโหลดข้อมูลจาก Cloudflare D1...</td></tr>'; }
+        function showLoadingState(loading) { const el=document.getElementById('public-status-tbody'); if(loading&&el) el.innerHTML='<tr><td colspan="13" class="text-center text-slate-500 p-4">กำลังโหลดข้อมูลจาก Cloudflare D1...</td></tr>'; }
         function escapeHtml(v) { return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+        function syncPublicTableScroll(source) {
+            if (isSyncingPublicScroll) return;
+            isSyncingPublicScroll = true;
+            const topEl = document.getElementById('public-table-top-scroll');
+            const bottomEl = document.getElementById('public-table-bottom-scroll');
+            if (topEl && bottomEl) {
+                if (source === 'top') bottomEl.scrollLeft = topEl.scrollLeft;
+                else topEl.scrollLeft = bottomEl.scrollLeft;
+            }
+            requestAnimationFrame(() => { isSyncingPublicScroll = false; });
+        }
+
+        function updatePublicTopScrollWidth() {
+            const tableEl = document.getElementById('public-status-table');
+            const spacerEl = document.getElementById('public-table-top-spacer');
+            if (tableEl && spacerEl) {
+                spacerEl.style.width = tableEl.scrollWidth + 'px';
+            }
+        }
 
         /* ================= ฟังก์ชันเปิดดูรูปหลักฐาน ================= */
         function hasValidImage(item) {
@@ -1246,27 +1269,6 @@
                 showToast('บันทึกไม่สำเร็จ: ' + err.message, 'error');
             } finally {
                 btn.disabled = false;
-            }
-        }
-
-        let isSyncingPublicScroll = false;
-        function syncPublicTableScroll(source) {
-            if (isSyncingPublicScroll) return;
-            isSyncingPublicScroll = true;
-            const topEl = document.getElementById('public-table-top-scroll');
-            const bottomEl = document.getElementById('public-table-bottom-scroll');
-            if (topEl && bottomEl) {
-                if (source === 'top') bottomEl.scrollLeft = topEl.scrollLeft;
-                else topEl.scrollLeft = bottomEl.scrollLeft;
-            }
-            requestAnimationFrame(() => { isSyncingPublicScroll = false; });
-        }
-
-        function updatePublicTopScrollWidth() {
-            const tableEl = document.getElementById('public-status-table');
-            const spacerEl = document.getElementById('public-table-top-spacer');
-            if (tableEl && spacerEl) {
-                spacerEl.style.width = tableEl.scrollWidth + 'px';
             }
         }
 
