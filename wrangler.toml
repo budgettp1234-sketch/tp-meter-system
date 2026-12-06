@@ -4,5 +4,5 @@ pages_build_output_dir = "public"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "tp-meter-db"
+database_name = "tp_meter_db"
 database_id = "44cf34c5-a968-4bea-9bcc-826bf4f2dba4"
