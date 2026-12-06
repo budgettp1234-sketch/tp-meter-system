@@ -18,9 +18,21 @@ function getWebhookSecret(env) {
   return String(env.GAS_WEBHOOK_SECRET || env.WEBHOOK_SECRET || env.GSHEET_WEBHOOK_SECRET || 'tp_meter_sync_2026').trim();
 }
 
-async function runBatchChunked(db, statements, chunkSize = 50) {
-  for (let i = 0; i < statements.length; i += chunkSize) {
-    await db.batch(statements.slice(i, i + chunkSize));
+async function runBatchSafe(db, itemsWithSize, maxBytes = 350000, maxCount = 25) {
+  let chunk = [];
+  let currentBytes = 0;
+
+  for (const item of itemsWithSize) {
+    if (chunk.length > 0 && (chunk.length >= maxCount || currentBytes + item.size > maxBytes)) {
+      await db.batch(chunk);
+      chunk = [];
+      currentBytes = 0;
+    }
+    chunk.push(item.stmt);
+    currentBytes += item.size;
+  }
+  if (chunk.length > 0) {
+    await db.batch(chunk);
   }
 }
 
@@ -43,6 +55,13 @@ export async function onRequestPost(context) {
       case 'getRecords': {
         const records = await fetchAllRecords(env.DB);
         return jsonResponse({ ok: true, data: records });
+      }
+
+      case 'getRecordImage': {
+        const id = Number(payload.id);
+        if (!id) throw new Error('ไม่พบรหัสรายการ');
+        const row = await env.DB.prepare('SELECT imgUrl FROM records WHERE id = ?').bind(id).first();
+        return jsonResponse({ ok: true, data: { imgUrl: row ? String(row.imgUrl || '') : '' } });
       }
 
       case 'getAppConfig': {
@@ -84,7 +103,9 @@ export async function onRequestPost(context) {
           d.calcElec = Number(existing.calcElec) || d.calcElec;
           d.calcWater = Number(existing.calcWater) || d.calcWater;
           d.receiptNo = existing.receiptNo || d.receiptNo || ('69-' + String(d.id).slice(-3));
-          if (!d.imgUrl && existing.imgUrl) d.imgUrl = existing.imgUrl;
+          if ((!d.imgUrl || d.imgUrl === 'DB_IMAGE') && existing.imgUrl) {
+            d.imgUrl = String(existing.imgUrl);
+          }
           d.totalAmount = d.calcElec + d.calcWater;
 
           await env.DB.prepare(`
@@ -144,6 +165,11 @@ export async function onRequestPost(context) {
         await requireAdmin(token, env);
         const d = normalizeRecordInput(payload.record || {});
         if (!d.id) throw new Error('ไม่พบรหัสรายการ');
+
+        if (d.imgUrl === 'DB_IMAGE') {
+          const existing = await env.DB.prepare('SELECT imgUrl FROM records WHERE id = ?').bind(d.id).first();
+          d.imgUrl = existing ? String(existing.imgUrl || '') : '';
+        }
 
         await env.DB.prepare(`
           UPDATE records SET
@@ -250,17 +276,39 @@ export async function onRequestPost(context) {
         await requireAdmin(token, env);
         const webhookUrl = getWebhookUrl(env);
         if (!webhookUrl) throw new Error('ยังไม่ได้ตั้งค่า GAS_WEBHOOK_URL ใน Cloudflare');
-        const records = await fetchAllRecords(env.DB);
         const secret = getWebhookSecret(env);
 
-        const res = await fetch(webhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ secret, action: 'bulk_upsert', records })
-        });
-        const result = await res.json();
-        if (!result.ok) throw new Error(result.error || 'ซิงก์ไม่สำเร็จ');
-        return jsonResponse({ ok: true, data: { ok: true, count: records.length } });
+        const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM records').first();
+        const totalCount = Number(countRow?.cnt || 0);
+        const pageSize = 20;
+
+        for (let offset = 0; offset < totalCount; offset += pageSize) {
+          const { results } = await env.DB.prepare(
+            'SELECT * FROM records ORDER BY id DESC LIMIT ? OFFSET ?'
+          ).bind(pageSize, offset).all();
+
+          if (!results || !results.length) break;
+
+          const res = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ secret, action: 'bulk_upsert', records: results })
+          });
+          const result = await res.json();
+          if (!result.ok) throw new Error(result.error || 'ซิงก์ไม่สำเร็จ');
+
+          if (result.updatedImages && typeof result.updatedImages === 'object') {
+            for (const [recId, driveUrl] of Object.entries(result.updatedImages)) {
+              if (driveUrl && String(driveUrl).startsWith('http')) {
+                await env.DB.prepare('UPDATE records SET imgUrl = ? WHERE id = ?')
+                  .bind(String(driveUrl), Number(recId))
+                  .run();
+              }
+            }
+          }
+        }
+
+        return jsonResponse({ ok: true, data: { ok: true, count: totalCount } });
       }
 
       case 'adminImportFromSheets': {
@@ -274,14 +322,16 @@ export async function onRequestPost(context) {
         const sheetData = await res.json();
         if (!sheetData.ok) throw new Error(sheetData.error || 'ดึงข้อมูลจาก Sheets ไม่สำเร็จ');
 
-        const batchStmts = [];
+        const batchItems = [];
 
         if (Array.isArray(sheetData.months)) {
           for (const m of sheetData.months) {
             if (m) {
-              batchStmts.push(
-                env.DB.prepare('INSERT OR IGNORE INTO active_months (month_name) VALUES (?)').bind(String(m).trim())
-              );
+              const val = String(m).trim();
+              batchItems.push({
+                stmt: env.DB.prepare('INSERT OR IGNORE INTO active_months (month_name) VALUES (?)').bind(val),
+                size: val.length + 60
+              });
             }
           }
         }
@@ -297,12 +347,17 @@ export async function onRequestPost(context) {
           ];
           for (const [kind, list] of mapList) {
             if (Array.isArray(list) && list.length) {
-              batchStmts.push(env.DB.prepare('DELETE FROM app_config WHERE kind = ?').bind(kind));
+              batchItems.push({
+                stmt: env.DB.prepare('DELETE FROM app_config WHERE kind = ?').bind(kind),
+                size: 80
+              });
               for (const val of list) {
                 if (val) {
-                  batchStmts.push(
-                    env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(kind, String(val).trim())
-                  );
+                  const cleanVal = String(val).trim();
+                  batchItems.push({
+                    stmt: env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(kind, cleanVal),
+                    size: cleanVal.length + 80
+                  });
                 }
               }
             }
@@ -314,8 +369,15 @@ export async function onRequestPost(context) {
           ];
           for (const k of singleKeys) {
             if (cfg[k]) {
-              batchStmts.push(env.DB.prepare('DELETE FROM app_config WHERE kind = ?').bind(k));
-              batchStmts.push(env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(k, String(cfg[k])));
+              const strVal = String(cfg[k]);
+              batchItems.push({
+                stmt: env.DB.prepare('DELETE FROM app_config WHERE kind = ?').bind(k),
+                size: 80
+              });
+              batchItems.push({
+                stmt: env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(k, strVal),
+                size: strVal.length + 80
+              });
             }
           }
         }
@@ -327,8 +389,9 @@ export async function onRequestPost(context) {
             const d = normalizeRecordInput(r);
             if (!d.room) return;
             const safeId = (Number.isFinite(d.id) && d.id > 0) ? d.id : (baseId + idx);
-            batchStmts.push(
-              env.DB.prepare(`
+            const rowSize = d.room.length + d.month.length + d.imgUrl.length + 300;
+            batchItems.push({
+              stmt: env.DB.prepare(`
                 INSERT OR REPLACE INTO records (
                   id, room, month, recorder,
                   elecPrev, elecCurr, elecUnits,
@@ -342,14 +405,15 @@ export async function onRequestPost(context) {
                 d.waterPrev, d.waterCurr, d.waterUnits,
                 d.status, d.type, d.updatedAt,
                 d.calcElec, d.calcWater, d.location, d.receiptNo, d.imgUrl, d.totalAmount
-              )
-            );
+              ),
+              size: rowSize
+            });
             importedCount++;
           });
         }
 
-        if (batchStmts.length) {
-          await runBatchChunked(env.DB, batchStmts, 50);
+        if (batchItems.length) {
+          await runBatchSafe(env.DB, batchItems, 350000, 25);
         }
 
         const records = await fetchAllRecords(env.DB);
@@ -429,7 +493,22 @@ function normalizeRecordInput(raw) {
 }
 
 async function fetchAllRecords(db) {
-  const { results } = await db.prepare('SELECT * FROM records ORDER BY id DESC').all();
+  const { results } = await db.prepare(`
+    SELECT
+      id, room, month, recorder,
+      elecPrev, elecCurr, elecUnits,
+      waterPrev, waterCurr, waterUnits,
+      status, type, updatedAt,
+      calcElec, calcWater, location, receiptNo,
+      CASE
+        WHEN LENGTH(imgUrl) > 1000 THEN 'DB_IMAGE'
+        ELSE imgUrl
+      END AS imgUrl,
+      totalAmount
+    FROM records
+    ORDER BY id DESC
+  `).all();
+
   return (results || []).map(r => ({
     id: Number(r.id),
     room: String(r.room || ''),
