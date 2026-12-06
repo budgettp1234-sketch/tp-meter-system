@@ -18,6 +18,12 @@ function getWebhookSecret(env) {
   return String(env.GAS_WEBHOOK_SECRET || env.WEBHOOK_SECRET || env.GSHEET_WEBHOOK_SECRET || 'tp_meter_sync_2026').trim();
 }
 
+async function runBatchChunked(db, statements, chunkSize = 50) {
+  for (let i = 0; i < statements.length; i += chunkSize) {
+    await db.batch(statements.slice(i, i + chunkSize));
+  }
+}
+
 export async function onRequestOptions() {
   return new Response(null, { status: 204, headers: JSON_HEADERS });
 }
@@ -268,9 +274,15 @@ export async function onRequestPost(context) {
         const sheetData = await res.json();
         if (!sheetData.ok) throw new Error(sheetData.error || 'ดึงข้อมูลจาก Sheets ไม่สำเร็จ');
 
+        const batchStmts = [];
+
         if (Array.isArray(sheetData.months)) {
           for (const m of sheetData.months) {
-            if (m) await env.DB.prepare('INSERT OR IGNORE INTO active_months (month_name) VALUES (?)').bind(String(m)).run();
+            if (m) {
+              batchStmts.push(
+                env.DB.prepare('INSERT OR IGNORE INTO active_months (month_name) VALUES (?)').bind(String(m).trim())
+              );
+            }
           }
         }
 
@@ -284,48 +296,60 @@ export async function onRequestPost(context) {
             ['location', cfg.locations]
           ];
           for (const [kind, list] of mapList) {
-            if (Array.isArray(list)) {
+            if (Array.isArray(list) && list.length) {
+              batchStmts.push(env.DB.prepare('DELETE FROM app_config WHERE kind = ?').bind(kind));
               for (const val of list) {
-                const exists = await env.DB.prepare('SELECT id FROM app_config WHERE kind = ? AND value = ?').bind(kind, val).first();
-                if (!exists) await env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(kind, val).run();
+                if (val) {
+                  batchStmts.push(
+                    env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(kind, String(val).trim())
+                  );
+                }
               }
             }
           }
-          if (cfg.instStudent) await upsertConfig(env.DB, 'instStudent', cfg.instStudent);
-          if (cfg.instTeacher) await upsertConfig(env.DB, 'instTeacher', cfg.instTeacher);
-          if (cfg.invoiceHeader) await upsertConfig(env.DB, 'invoiceHeader', cfg.invoiceHeader);
-          if (cfg.invoiceOrganization) await upsertConfig(env.DB, 'invoiceOrganization', cfg.invoiceOrganization);
-          if (cfg.invoiceFooter) await upsertConfig(env.DB, 'invoiceFooter', cfg.invoiceFooter);
-          if (cfg.receiptHeader) await upsertConfig(env.DB, 'receiptHeader', cfg.receiptHeader);
-          if (cfg.receiptOrganization) await upsertConfig(env.DB, 'receiptOrganization', cfg.receiptOrganization);
-          if (cfg.receiptFooter) await upsertConfig(env.DB, 'receiptFooter', cfg.receiptFooter);
-          if (cfg.receiptSignature) await upsertConfig(env.DB, 'receiptSignature', cfg.receiptSignature);
-          if (cfg.invoiceLogoData) await upsertConfig(env.DB, 'invoiceLogoData', cfg.invoiceLogoData);
-          if (cfg.receiptLogoData) await upsertConfig(env.DB, 'receiptLogoData', cfg.receiptLogoData);
+          const singleKeys = [
+            'instStudent', 'instTeacher', 'invoiceHeader', 'invoiceOrganization',
+            'invoiceFooter', 'receiptHeader', 'receiptOrganization', 'receiptFooter',
+            'receiptSignature', 'invoiceLogoData', 'receiptLogoData'
+          ];
+          for (const k of singleKeys) {
+            if (cfg[k]) {
+              batchStmts.push(env.DB.prepare('DELETE FROM app_config WHERE kind = ?').bind(k));
+              batchStmts.push(env.DB.prepare('INSERT INTO app_config (kind, value, active) VALUES (?, ?, 1)').bind(k, String(cfg[k])));
+            }
+          }
         }
 
         let importedCount = 0;
+        const baseId = Date.now();
         if (Array.isArray(sheetData.records)) {
-          for (const r of sheetData.records) {
+          sheetData.records.forEach((r, idx) => {
             const d = normalizeRecordInput(r);
-            if (!d.id || !d.room) continue;
-            await env.DB.prepare(`
-              INSERT OR REPLACE INTO records (
-                id, room, month, recorder,
-                elecPrev, elecCurr, elecUnits,
-                waterPrev, waterCurr, waterUnits,
-                status, type, updatedAt,
-                calcElec, calcWater, location, receiptNo, imgUrl, totalAmount
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).bind(
-              d.id, d.room, d.month, d.recorder,
-              d.elecPrev, d.elecCurr, d.elecUnits,
-              d.waterPrev, d.waterCurr, d.waterUnits,
-              d.status, d.type, d.updatedAt,
-              d.calcElec, d.calcWater, d.location, d.receiptNo, d.imgUrl, d.totalAmount
-            ).run();
+            if (!d.room) return;
+            const safeId = (Number.isFinite(d.id) && d.id > 0) ? d.id : (baseId + idx);
+            batchStmts.push(
+              env.DB.prepare(`
+                INSERT OR REPLACE INTO records (
+                  id, room, month, recorder,
+                  elecPrev, elecCurr, elecUnits,
+                  waterPrev, waterCurr, waterUnits,
+                  status, type, updatedAt,
+                  calcElec, calcWater, location, receiptNo, imgUrl, totalAmount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `).bind(
+                safeId, d.room, d.month, d.recorder,
+                d.elecPrev, d.elecCurr, d.elecUnits,
+                d.waterPrev, d.waterCurr, d.waterUnits,
+                d.status, d.type, d.updatedAt,
+                d.calcElec, d.calcWater, d.location, d.receiptNo, d.imgUrl, d.totalAmount
+              )
+            );
             importedCount++;
-          }
+          });
+        }
+
+        if (batchStmts.length) {
+          await runBatchChunked(env.DB, batchStmts, 50);
         }
 
         const records = await fetchAllRecords(env.DB);
