@@ -10,6 +10,14 @@ const JSON_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type'
 };
 
+function getWebhookUrl(env) {
+  return String(env.GAS_WEBHOOK_URL || env.GSHEET_WEBHOOK_URL || '').trim();
+}
+
+function getWebhookSecret(env) {
+  return String(env.GAS_WEBHOOK_SECRET || env.WEBHOOK_SECRET || env.GSHEET_WEBHOOK_SECRET || 'tp_meter_sync_2026').trim();
+}
+
 export async function onRequestOptions() {
   return new Response(null, { status: 204, headers: JSON_HEADERS });
 }
@@ -110,7 +118,6 @@ export async function onRequestPost(context) {
           ).run();
         }
 
-        // ส่งข้อมูลไปอัปเดตใน Google Sheets อัตโนมัติแบบเบื้องหลัง
         context.waitUntil(syncRecordToGoogleSheets(env, 'upsert', d));
 
         const records = await fetchAllRecords(env.DB);
@@ -118,9 +125,9 @@ export async function onRequestPost(context) {
       }
 
       case 'adminLogin': {
-        const expectedUser = env.ADMIN_USERNAME || 'tp';
-        const expectedPass = env.ADMIN_PASSWORD || '123456';
-        if (String(payload.username) !== expectedUser || String(payload.password) !== expectedPass) {
+        const expectedUser = String(env.ADMIN_USER || env.ADMIN_USERNAME || 'tp').trim();
+        const expectedPass = String(env.ADMIN_PASS || env.ADMIN_PASSWORD || '123456').trim();
+        if (String(payload.username || '').trim() !== expectedUser || String(payload.password || '').trim() !== expectedPass) {
           return jsonResponse({ ok: true, data: { ok: false, message: 'รหัสผ่านไม่ถูกต้อง' } });
         }
         const newToken = await createAdminToken(expectedUser, env);
@@ -151,7 +158,6 @@ export async function onRequestPost(context) {
           d.id
         ).run();
 
-        // ส่งข้อมูลที่แก้ไขไปอัปเดตใน Google Sheets อัตโนมัติ
         context.waitUntil(syncRecordToGoogleSheets(env, 'upsert', d));
 
         const records = await fetchAllRecords(env.DB);
@@ -163,7 +169,6 @@ export async function onRequestPost(context) {
         const id = Number(payload.id);
         await env.DB.prepare('DELETE FROM records WHERE id = ?').bind(id).run();
 
-        // สั่งลบแถวใน Google Sheets อัตโนมัติ
         context.waitUntil(syncDeleteToGoogleSheets(env, id));
 
         const records = await fetchAllRecords(env.DB);
@@ -237,11 +242,12 @@ export async function onRequestPost(context) {
 
       case 'adminSyncAllToSheets': {
         await requireAdmin(token, env);
-        if (!env.GAS_WEBHOOK_URL) throw new Error('ยังไม่ได้ตั้งค่า GAS_WEBHOOK_URL ใน Cloudflare');
+        const webhookUrl = getWebhookUrl(env);
+        if (!webhookUrl) throw new Error('ยังไม่ได้ตั้งค่า GAS_WEBHOOK_URL ใน Cloudflare');
         const records = await fetchAllRecords(env.DB);
-        const secret = env.WEBHOOK_SECRET || 'tp_meter_sync_2026';
+        const secret = getWebhookSecret(env);
 
-        const res = await fetch(env.GAS_WEBHOOK_URL, {
+        const res = await fetch(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ secret, action: 'bulk_upsert', records })
@@ -253,9 +259,10 @@ export async function onRequestPost(context) {
 
       case 'adminImportFromSheets': {
         await requireAdmin(token, env);
-        if (!env.GAS_WEBHOOK_URL) throw new Error('ยังไม่ได้ตั้งค่า GAS_WEBHOOK_URL ใน Cloudflare');
-        const secret = env.WEBHOOK_SECRET || 'tp_meter_sync_2026';
-        const url = `${env.GAS_WEBHOOK_URL}?action=export_all&secret=${encodeURIComponent(secret)}`;
+        const webhookUrl = getWebhookUrl(env);
+        if (!webhookUrl) throw new Error('ยังไม่ได้ตั้งค่า GAS_WEBHOOK_URL ใน Cloudflare');
+        const secret = getWebhookSecret(env);
+        const url = `${webhookUrl}?action=export_all&secret=${encodeURIComponent(secret)}`;
 
         const res = await fetch(url);
         const sheetData = await res.json();
@@ -473,10 +480,11 @@ async function upsertConfig(db, kind, value) {
 /* ================= GOOGLE SHEETS AUTO-SYNC ================= */
 
 async function syncRecordToGoogleSheets(env, action, record) {
-  if (!env.GAS_WEBHOOK_URL) return;
+  const webhookUrl = getWebhookUrl(env);
+  if (!webhookUrl) return;
   try {
-    const secret = env.WEBHOOK_SECRET || 'tp_meter_sync_2026';
-    const response = await fetch(env.GAS_WEBHOOK_URL, {
+    const secret = getWebhookSecret(env);
+    const response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret, action, record })
@@ -494,10 +502,11 @@ async function syncRecordToGoogleSheets(env, action, record) {
 }
 
 async function syncDeleteToGoogleSheets(env, id) {
-  if (!env.GAS_WEBHOOK_URL) return;
+  const webhookUrl = getWebhookUrl(env);
+  if (!webhookUrl) return;
   try {
-    const secret = env.WEBHOOK_SECRET || 'tp_meter_sync_2026';
-    await fetch(env.GAS_WEBHOOK_URL, {
+    const secret = getWebhookSecret(env);
+    await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret, action: 'delete', id })
@@ -510,7 +519,7 @@ async function syncDeleteToGoogleSheets(env, id) {
 /* ================= STATELESS HMAC AUTH TOKEN ================= */
 
 async function getSigningKey(env) {
-  const secretText = env.TOKEN_SECRET || env.WEBHOOK_SECRET || 'tp_meter_secret_key_2026';
+  const secretText = getWebhookSecret(env);
   const enc = new TextEncoder();
   return crypto.subtle.importKey(
     'raw',
