@@ -166,9 +166,9 @@ export async function onRequestPost(context) {
         const d = normalizeRecordInput(payload.record || {});
         if (!d.id) throw new Error('ไม่พบรหัสรายการ');
 
+        const oldRow = await env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(d.id).first();
         if (d.imgUrl === 'DB_IMAGE') {
-          const existing = await env.DB.prepare('SELECT imgUrl FROM records WHERE id = ?').bind(d.id).first();
-          d.imgUrl = existing ? String(existing.imgUrl || '') : '';
+          d.imgUrl = oldRow ? String(oldRow.imgUrl || '') : '';
         }
 
         await env.DB.prepare(`
@@ -190,7 +190,15 @@ export async function onRequestPost(context) {
           d.id
         ).run();
 
-        context.waitUntil(syncRecordToGoogleSheets(env, 'upsert', d));
+        // ส่งข้อมูลเดิม (oldRecord) แนบไปด้วย เผื่อมีการแก้ชื่อห้อง เดือน หรือประเภท จะได้ลบแถวเก่าในชีทแยกออกให้ด้วย
+        const oldRecord = oldRow ? {
+          id: Number(oldRow.id),
+          room: String(oldRow.room || ''),
+          month: String(oldRow.month || ''),
+          type: String(oldRow.type || '')
+        } : null;
+
+        context.waitUntil(syncRecordToGoogleSheets(env, 'upsert', d, oldRecord));
 
         const records = await fetchAllRecords(env.DB);
         return jsonResponse({ ok: true, data: { ok: true, records } });
@@ -199,9 +207,10 @@ export async function onRequestPost(context) {
       case 'adminDeleteRecord': {
         await requireAdmin(token, env);
         const id = Number(payload.id);
+        const existing = await env.DB.prepare('SELECT id, room, month, type FROM records WHERE id = ?').bind(id).first();
         await env.DB.prepare('DELETE FROM records WHERE id = ?').bind(id).run();
 
-        context.waitUntil(syncDeleteToGoogleSheets(env, id));
+        context.waitUntil(syncDeleteToGoogleSheets(env, id, existing || null));
 
         const records = await fetchAllRecords(env.DB);
         return jsonResponse({ ok: true, data: { ok: true, records } });
@@ -324,7 +333,12 @@ export async function onRequestPost(context) {
 
         const batchItems = [];
 
-        if (Array.isArray(sheetData.months)) {
+        // ล้างรายการเดือนเก่าใน D1 แล้วนำเข้าใหม่ตามลำดับใน Sheets เป๊ะๆ
+        if (Array.isArray(sheetData.months) && sheetData.months.length) {
+          batchItems.push({
+            stmt: env.DB.prepare('DELETE FROM active_months'),
+            size: 60
+          });
           for (const m of sheetData.months) {
             if (m) {
               const val = String(m).trim();
@@ -534,7 +548,7 @@ async function fetchAllRecords(db) {
 async function fetchActiveMonths(db) {
   const { results } = await db.prepare('SELECT month_name FROM active_months ORDER BY id ASC').all();
   const months = (results || []).map(r => String(r.month_name).trim()).filter(Boolean);
-  return months.length ? months : ['ต.ค. 2569'];
+  return months.length ? months : ['พ.ค. 2569'];
 }
 
 async function fetchAppConfig(db) {
@@ -582,7 +596,7 @@ async function upsertConfig(db, kind, value) {
 
 /* ================= GOOGLE SHEETS AUTO-SYNC ================= */
 
-async function syncRecordToGoogleSheets(env, action, record) {
+async function syncRecordToGoogleSheets(env, action, record, oldRecord = null) {
   const webhookUrl = getWebhookUrl(env);
   if (!webhookUrl) return;
   try {
@@ -590,7 +604,7 @@ async function syncRecordToGoogleSheets(env, action, record) {
     const response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret, action, record })
+      body: JSON.stringify({ secret, action, record, oldRecord })
     });
 
     const resJson = await response.json();
@@ -604,7 +618,7 @@ async function syncRecordToGoogleSheets(env, action, record) {
   }
 }
 
-async function syncDeleteToGoogleSheets(env, id) {
+async function syncDeleteToGoogleSheets(env, id, record = null) {
   const webhookUrl = getWebhookUrl(env);
   if (!webhookUrl) return;
   try {
@@ -612,7 +626,7 @@ async function syncDeleteToGoogleSheets(env, id) {
     await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret, action: 'delete', id })
+      body: JSON.stringify({ secret, action: 'delete', id, record })
     });
   } catch (err) {
     console.error('Delete sync to Google Sheets failed:', err);
